@@ -1,0 +1,122 @@
+---
+# PersistentVolumeClaim para LocalStack
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: localstack-data-pvc
+  namespace: production
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+# ConfigMap com script de inicialização
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: localstack-init-script
+  namespace: production
+data:
+  init-aws.sh: |
+    #!/bin/bash
+    echo "Inicializando recursos AWS no LocalStack..."
+    
+    # Aguardar LocalStack ficar pronto
+    sleep 5
+    
+    # Criar bucket S3
+    awslocal s3 mb s3://csv-bucket
+    
+    # Listar buckets criados
+    awslocal s3 ls
+    
+    echo "Bucket S3 'csv-bucket' criado com sucesso!"
+
+---
+# Deployment LocalStack
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: localstack
+  namespace: production
+  labels:
+    app: localstack
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: localstack
+  template:
+    metadata:
+      labels:
+        app: localstack
+    spec:
+      containers:
+      - name: localstack
+        image: localstack/localstack:4.10.0
+        ports:
+        - containerPort: 4566
+          name: gateway
+        env:
+        - name: SERVICES
+          value: "s3,sqs"
+        - name: DEBUG
+          value: "1"
+        - name: DATA_DIR
+          value: "/var/lib/localstack"
+        - name: PERSISTENCE
+          value: "1"
+        volumeMounts:
+        - name: localstack-data
+          mountPath: /var/lib/localstack
+        - name: init-script
+          mountPath: /etc/localstack/init/ready.d
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /_localstack/health
+            port: 4566
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /_localstack/health
+            port: 4566
+          initialDelaySeconds: 20
+          periodSeconds: 5
+      volumes:
+      - name: localstack-data
+        persistentVolumeClaim:
+          claimName: localstack-data-pvc
+      - name: init-script
+        configMap:
+          name: localstack-init-script
+          defaultMode: 0755
+
+---
+# Service LocalStack
+apiVersion: v1
+kind: Service
+metadata:
+  name: localstack-service
+  namespace: production
+  labels:
+    app: localstack
+spec:
+  type: ClusterIP
+  ports:
+  - port: 4566
+    targetPort: 4566
+    protocol: TCP
+    name: gateway
+  selector:
+    app: localstack
